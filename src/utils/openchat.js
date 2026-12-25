@@ -5,6 +5,7 @@
 const {getMust} = require("../config");
 const {useCache} = require("../init/cache");
 
+const axios = require("axios");
 const cheerio = require("cheerio");
 
 // Read config
@@ -12,19 +13,24 @@ const userAgent = getMust("FREYA_CHEERIO_USER_AGENT");
 
 // Define the page fetcher
 const fetchPage = async (pageUrl, options = {}) => {
+    const {isFlush = false, ...requestOptions} = options;
     const cache = useCache();
-    if (cache.has(pageUrl) && !options.isFlush) {
-        return cache.get(pageUrl);
+    if (cache.has(pageUrl) && !isFlush) {
+        return cheerio.load(cache.get(pageUrl));
     }
 
-    const $ = cheerio.fromURL(pageUrl, {
-        requestOptions: {
-            headers: {"user-agent": userAgent},
-            ...options,
+    const response = await axios.get(pageUrl, {
+        ...requestOptions,
+        headers: {
+            "user-agent": userAgent,
+            ...requestOptions.headers,
         },
+        responseType: "text",
     });
-    cache.set(pageUrl, $);
-    return $;
+
+    const html = response.data;
+    cache.set(pageUrl, html);
+    return cheerio.load(html);
 };
 
 /**
@@ -60,15 +66,26 @@ async function parseTicketPage(pageUrl, isFlush = false) {
     const $ = await fetchPage(pageUrl, {isFlush});
     const texts = $("*[class$='Txt']");
 
-    // Check the page structure via texts
-    if (texts.length < 2) {
+    // Required fields
+    const label = (
+        $(".MdMN04Txt").first().text() ||
+        texts.eq(0).text() ||
+        $("meta[property='og:title']").attr("content") ||
+        ""
+    ).trim();
+    const membersRaw = (
+        $(".MdMN05Txt").first().text() ||
+        texts.eq(1).text() ||
+        ""
+    );
+
+    // Check the page structure
+    if (!label || !membersRaw) {
         throw new Error("invalid page structure");
     }
 
-    // Required fields
-    const label = texts.eq(0).text();
-    const members = parseInt(texts.eq(1).text().
-        replace(/[^0-9]/g, "") || -1, 10,
+    const members = parseInt(
+        membersRaw.replace(/[^0-9]/g, "") || -1, 10,
     );
 
     // Check the required fields
@@ -77,11 +94,23 @@ async function parseTicketPage(pageUrl, isFlush = false) {
     }
 
     // Optional fields
-    const description = $("*[class$='Desc']").text() || "";
+    const description = (
+        $(".MdMN06Desc").first().text() ||
+        $("*[class$='Desc']").first().text() ||
+        $("meta[property='og:description']").attr("content") ||
+        $("meta[name='description']").attr("content") ||
+        ""
+    ).trim();
     const inners = $("*[class$='Inner']");
-    const backgroundImage = inners.eq(0).
-        css("background-image")?.
-        replace(/url\(['"]?(.*?)['"]?\)/, "$1") || "";
+    const bgCss = (
+        $(".mdMN03Inner").first().css("background-image") ||
+        inners.eq(0).css("background-image")
+    );
+    const backgroundImage = (
+        bgCss?.replace(/url\(['"]?(.*?)['"]?\)/, "$1") ||
+        $(".mdMN01Img img").first().attr("src") ||
+        ""
+    ).trim();
 
     // Return the parsed data
     return {
